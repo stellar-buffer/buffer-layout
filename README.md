@@ -1,403 +1,339 @@
-# @solana/buffer-layout
+# @stellar/buffer-layout
 
-`@solana/buffer-layout` is a TypeScript fork of `buffer-layout`. Same API, just adds types and TypeScript docs.
+`@stellar/buffer-layout` is a TypeScript library for translating between JavaScript values and binary buffers. It gives you a composable, schema-driven way to encode and decode structured binary data — without writing a single byte-manipulation loop by hand.
+
+Built on top of the original [`buffer-layout`](https://github.com/pabigot/buffer-layout) by Peter A. Bigot, this fork adds full TypeScript types and is the standard serialization tool used across the Solana ecosystem.
+
+[![NPM version](https://img.shields.io/npm/v/@solana/buffer-layout.svg)](https://www.npmjs.com/package/@solana/buffer-layout)
+[![Build Status](https://travis-ci.org/pabigot/buffer-layout.svg?branch=master)](https://travis-ci.org/pabigot/buffer-layout)
+[![Coverage Status](https://coveralls.io/repos/pabigot/buffer-layout/badge.svg?branch=master&service=github)](https://coveralls.io/github/pabigot/buffer-layout?branch=master)
+
+---
+
+## What It Does
+
+You define a layout — a schema describing the shape of your binary data — and use it to encode JavaScript values into a `Uint8Array` or decode bytes back into JavaScript objects.
+
+Layouts are composable and immutable. A structure can contain sequences, sequences can contain unions, unions can contain bit fields. The library handles fixed-length and variable-length data, little-endian and big-endian byte order, and everything in between.
+
+---
+
+## Who Is This For?
+
+- **Solana developers** building programs or clients that need to serialize on-chain account data or instruction payloads.
+- **Protocol implementers** working with binary wire formats, file formats, or network packets.
+- **Anyone** who needs a clean, typed alternative to manual `Buffer.read*` / `Buffer.write*` calls.
+
+---
 
 ## Installation
 
-Install with `npm install @solana/buffer-layout`.
+```bash
+npm install @solana/buffer-layout
+```
 
-Development and testing is done using Node.js, supporting versions 5.10
-and later.
+Requires Node.js 5.10 or later.
 
-# buffer-layout
+---
 
-[![NPM version](https://img.shields.io/npm/v/buffer-layout.svg)](https://www.npmjs.com/package/buffer-layout "View this project on NPM")
-[![Build Status](https://travis-ci.org/pabigot/buffer-layout.svg?branch=master)](https://travis-ci.org/pabigot/buffer-layout "Check build status on TravisCI")
-[![Coverage Status](https://coveralls.io/repos/pabigot/buffer-layout/badge.svg?branch=master&service=github)](https://coveralls.io/github/pabigot/buffer-layout?branch=master "Check coverage status on Coveralls")
+## Supported Types
 
-buffer-layout is a utility module implemented in pure JavaScript that
-supports translations between JavaScript values and Buffers.  It is made
-available through [github](https://github.com/pabigot/buffer-layout) and
-released under the MIT license.
+### Scalar Numerics
 
-Layout support is provided for these types of data:
+| Factory | Description |
+|---|---|
+| `u8()`, `u16()`, `u24()`, `u32()`, `u40()`, `u48()` | Unsigned integers, little-endian, 1–6 bytes |
+| `u16be()`, `u24be()`, `u32be()`, `u40be()`, `u48be()` | Unsigned integers, big-endian |
+| `s8()`, `s16()`, `s24()`, `s32()`, `s40()`, `s48()` | Signed integers, little-endian |
+| `s16be()`, `s24be()`, `s32be()`, `s40be()`, `s48be()` | Signed integers, big-endian |
+| `nu64()`, `nu64be()` | 64-bit unsigned integer decoded as a JavaScript `Number` |
+| `ns64()`, `ns64be()` | 64-bit signed integer decoded as a JavaScript `Number` |
+| `f32()`, `f32be()` | 32-bit float |
+| `f64()`, `f64be()` | 64-bit float (double) |
+| `constant(value)` | Zero-span constant — takes no space in the buffer |
 
-* Signed and unsigned integral values from 1 to 6 bytes in length, in
-  little-endian or big-endian format;
-* Signed and unsigned 64-bit integral values decoded as integral
-  Numbers;
-* Float and double values (also little-endian or big-endian);
-* Sequences of instances of an arbitrary layout, with constant or
-  data-dependent length;
-* Structures with named fields containing arbitrary layouts;
-* Unions of variant layouts where the type of data is recorded in a
-  prefix value, another layout element, or provided externally;
-* Bit fields within 8, 16, 24, or 32-bit unsigned integers, numbering
-  from the least or most significant bit;
-* NUL-terminated C strings;
-* Blobs of fixed or variable-length raw data.
+### Aggregate Types
+
+| Factory | Description |
+|---|---|
+| `struct(fields)` | Heterogeneous object with named fields |
+| `seq(elementLayout, count)` | Homogeneous array; count can be fixed or data-dependent |
+| `union(discriminator, defaultLayout)` | Discriminated union with registered variants |
+| `bits(word)` | Packed bit fields within an 8, 16, 24, or 32-bit integer |
+
+### Strings & Raw Data
+
+| Factory | Description |
+|---|---|
+| `cstr()` | NUL-terminated UTF-8 string |
+| `utf8(maxSpan?)` | UTF-8 string with optional length bound |
+| `blob(length)` | Fixed or variable-length raw bytes |
+
+### Metadata Layouts
+
+| Factory | Description |
+|---|---|
+| `offset(layout, offset?)` | Reads a value at a fixed offset from another layout |
+| `greedy(elementSpan)` | Calculates element count from remaining buffer space |
+
+---
+
+## Core Concepts
+
+### Layouts are immutable
+
+Every layout instance is frozen after construction. To reuse a layout under a different property name, call `.replicate('newName')` — it returns a shallow copy with the new name.
+
+### Span
+
+Every layout has a `span` — the number of bytes it occupies. A positive span is fixed at definition time. A negative span means the size is data-dependent and must be resolved at runtime via `getSpan(buffer, offset)`.
+
+### Properties
+
+When a layout has a `property` name, it maps to a key in the decoded object. Unnamed layouts act as padding — they consume bytes but don't appear in the output.
+
+### Composability
+
+Layouts nest freely. A `struct` can contain a `seq` of `union`s, each with `bits` fields inside. The library resolves spans and offsets recursively.
+
+---
 
 ## Examples
 
-All examples are from the `test/examples.js` unit test and assume the
-following context:
+All examples assume:
 
-    const assert = require('assert');
-    const util = require('util');
-    const lo = require('buffer-layout');
+```js
+const lo = require('@solana/buffer-layout');
+```
 
-The examples give only a taste of what can be done.  Structures, unions,
-and sequences can nest; [union
-discriminators](http://pabigot.github.io/buffer-layout/module-Layout-UnionDiscriminator.html)
-can be within the union or external to it; sequence and blob lengths may
-be fixed or read from the buffer.
+### Array of integers
 
-For full details see the [documentation](http://pabigot.github.io/buffer-layout/).
+Encode and decode a four-element array of 16-bit signed little-endian integers:
 
-### Four-element array of 16-bit signed little-endian integers
+```js
+const ds = lo.seq(lo.s16(), 4);
+const b = Buffer.alloc(8);
 
-The C definition:
+ds.encode([1, -1, 3, -3], b);
+// b → <01 00 ff ff 03 00 fd ff>
 
-    int16_t arr[4] = { 1, -1, 3, -3 };
+ds.decode(b);
+// → [1, -1, 3, -3]
+```
 
-The buffer-layout way:
+### Struct with padding
 
-    const ds = lo.seq(lo.s16(), 4);
-    const b = Buffer.alloc(8);
-    assert.equal(ds.encode([1, -1, 3, -3], b), 4 * 2);
-    assert.equal(Buffer.from('0100ffff0300fdff', 'hex').compare(b), 0);
-    assert.deepEqual(ds.decode(b), [1, -1, 3, -3]);
+Matching a C struct with alignment padding on a 32-bit little-endian machine:
 
-See [Int](http://pabigot.github.io/buffer-layout/module-Layout-Int.html)
-and [Sequence](http://pabigot.github.io/buffer-layout/module-Layout-Sequence.html).
+```c
+struct ds {
+  uint8_t v;
+  uint32_t u32;
+} st;
+```
 
-### A native C `struct` on a 32-bit little-endian machine
+```js
+const ds = lo.struct([
+  lo.u8('v'),
+  lo.seq(lo.u8(), 3), // alignment padding — no property name
+  lo.u32('u32'),
+]);
 
-The C definition:
+const b = Buffer.alloc(8);
+b.fill(0xbd);
 
-    struct ds {
-      uint8_t v;
-      uint32_t u32;
-    } st;
+ds.encode({ v: 1, u32: 0x12345678 }, b);
+// b → <01 bd bd bd 78 56 34 12>
 
-The buffer-layout way:
+ds.decode(b);
+// → { v: 1, u32: 305419896 }
 
-    const ds = lo.struct([lo.u8('v'),
-                        lo.seq(lo.u8(), 3), // alignment padding
-                        lo.u32('u32')]);
-    assert.equal(ds.offsetOf('u32'), 4);
-    const b = Buffer.alloc(8);
-    b.fill(0xbd);
-    assert.equal(ds.encode({v: 1, u32: 0x12345678}, b), 1 + 3 + 4);
-    assert.equal(Buffer.from('01bdbdbd78563412', 'hex').compare(b), 0);
-    assert.deepEqual(ds.decode(b), {v: 1, u32: 0x12345678});
+ds.offsetOf('u32'); // → 4
+```
 
-Note that the C language requires padding which must be explicitly added
-in the buffer-layout structure definition.  Since the padding is not
-accessible, the corresponding layout has no
-[property](http://pabigot.github.io/buffer-layout/module-Layout-Layout.html#property).
+### Packed struct (no padding)
 
-See [Structure](http://pabigot.github.io/buffer-layout/module-Layout-Structure.html).
+```js
+const ds = lo.struct([lo.u8('v'), lo.u32('u32')]);
 
-### A packed C `struct` on a 32-bit little-endian machine
+ds.offsetOf('u32'); // → 1
+```
 
-The C definition:
+### Tagged union
 
-    struct ds {
-      uint8_t v;
-      uint32_t u32;
-    } __attribute__((__packed__)) st;
+A 5-byte structure where the first byte determines how the remaining four bytes are interpreted:
 
-The buffer-layout way:
+```js
+const t = lo.u8('t');
+const un = lo.union(t, lo.seq(lo.u8(), 4, 'u8'));
 
-    const ds = lo.struct([lo.u8('v'),
-                        lo.u32('u32')]);
-    assert.equal(ds.offsetOf('u32'), 1);
-    const b = Buffer.alloc(5);
-    b.fill(0xbd);
-    assert.equal(ds.encode({v: 1, u32: 0x12345678}, b), 1 + 4);
-    assert.equal(Buffer.from('0178563412', 'hex').compare(b), 0);
-    assert.deepEqual(ds.decode(b), {v: 1, u32: 0x12345678});
+un.addVariant('w'.charCodeAt(0), lo.u32(), 'u32');
+un.addVariant('h'.charCodeAt(0), lo.seq(lo.s16(), 2), 's16');
+un.addVariant('f'.charCodeAt(0), lo.f32(), 'f32');
 
-### A tagged union of 4-byte values
+un.decode(Buffer.from('7778563412', 'hex'));
+// → { u32: 305419896 }
 
-Assume a 5-byte packed structure where the interpretation of the last
-four bytes depends on the first byte.  The C definition:
+un.decode(Buffer.from('660000bd41', 'hex'));
+// → { f32: 23.625 }
+```
 
-    struct {
-      uint8_t t;
-      union ds {
-        uint8_t u8[4];  // default interpretation
-        int16_t s16[2]; // when t is 'h'
-        uint32_t u32;   // when t is 'w'
-        float f32;      // when t is 'f'
-      } u;
-    } __attribute__((__packed__)) un;
+### Packed bit fields
 
-The buffer-layout way:
+Matching a C bit field struct:
 
-    const t = lo.u8('t');
-    const un = lo.union(t, lo.seq(lo.u8(), 4, 'u8'));
-    const nul = un.addVariant('n'.charCodeAt(0), 'nul');
-    const u32 = un.addVariant('w'.charCodeAt(0), lo.u32(), 'u32');
-    const s16 = un.addVariant('h'.charCodeAt(0), lo.seq(lo.s16(), 2), 's16');
-    const f32 = un.addVariant('f'.charCodeAt(0), lo.f32(), 'f32');
-    const b = Buffer.alloc(un.span);
-    assert.deepEqual(un.decode(b), {t: 0, u8: [0, 0, 0, 0]});
-    assert.deepEqual(un.decode(Buffer.from('6e01020304', 'hex')),
-                     {nul: true});
-    assert.deepEqual(un.decode(Buffer.from('7778563412', 'hex')),
-                     {u32: 0x12345678});
-    assert.deepEqual(un.decode(Buffer.from('660000bd41', 'hex')),
-                     {f32: 23.625});
-    assert.deepEqual(un.decode(Buffer.from('a5a5a5a5a5', 'hex')),
-                     {t: 0xa5, u8: [0xa5, 0xa5, 0xa5, 0xa5]});
-    assert.equal(s16.encode({s16: [123, -123]}, b), 1 + 2 * 2);
-    assert.equal(Buffer.from('687b0085ff', 'hex').compare(b), 0);
+```c
+struct ds {
+  unsigned int b00l03 : 3;
+  unsigned int flg03  : 1;
+  unsigned int b04l18 : 24;
+  unsigned int b1Cl04 : 4;
+};
+```
 
-See [Union](http://pabigot.github.io/buffer-layout/module-Layout-Union.html).
+```js
+const ds = lo.bits(lo.u32());
+ds.addField(3, 'b00l03');
+ds.addBoolean('flg03');
+ds.addField(24, 'b04l18');
+ds.addField(4, 'b1Cl04');
+
+const b = Buffer.alloc(4);
+b.fill(0xff);
+
+ds.encode({ b00l03: 3, b04l18: 24, b1Cl04: 4 }, b);
+ds.decode(b);
+// → { b00l03: 3, flg03: true, b04l18: 24, b1Cl04: 4 }
+```
+
+### Variable-length sequence with external count
+
+A struct where a leading byte stores the count of following pairs:
+
+```js
+const n = lo.u8('n');
+const pr = lo.seq(lo.cstr(), 2);
+const vla = lo.seq(pr, lo.offset(n, -1), 'a');
+const st = lo.struct([n, vla], 'st');
+
+const b = Buffer.alloc(32);
+b.fill(0);
+
+st.encode({ a: [['k1', 'v1'], ['k2', 'v2'], ['k3', 'etc']] }, b);
+st.decode(b);
+// → { n: 3, a: [['k1', 'v1'], ['k2', 'v2'], ['k3', 'etc']] }
+```
+
+### Greedy sequence (implicit length from buffer size)
+
+Useful when data arrives over a packetized interface and the packet length implies the array size:
+
+```js
+const st = lo.struct([
+  lo.u8('prop'),
+  lo.seq(lo.u16(), lo.greedy(lo.u16().span), 'data'),
+], 'ds');
+
+const b = Buffer.from('21010002030405', 'hex');
+st.decode(b);
+// → { prop: 33, data: [1, 770, 1284] }
+```
 
 ### Decoding into class instances
 
-Using the same 5-byte packet structure but with JavaScript classes
-representing the union and the variants:
+Use `bindConstructorLayout` to couple a class with a layout, enabling OOP-style encode/decode:
 
-    function Union() { }
-    lo.bindConstructorLayout(Union,
-                             lo.union(lo.u8('t'), lo.seq(lo.u8(), 4, 'u8')));
+```js
+const util = require('util');
 
-    function Vn() {}
-    util.inherits(Vn, Union);
-    lo.bindConstructorLayout(Vn,
-                             Union.layout_.addVariant('n'.charCodeAt(0), 'nul'));
+function MyUnion() {}
+lo.bindConstructorLayout(MyUnion, lo.union(lo.u8('t'), lo.seq(lo.u8(), 4, 'u8')));
 
-    function Vu32(v) { this.u32 = v; }
-    util.inherits(Vu32, Union);
-    lo.bindConstructorLayout(Vu32,
-                             Union.layout_.addVariant('w'.charCodeAt(0), lo.u32(), 'u32'));
+function Vu32(v) { this.u32 = v; }
+util.inherits(Vu32, MyUnion);
+lo.bindConstructorLayout(Vu32, MyUnion.layout_.addVariant('w'.charCodeAt(0), lo.u32(), 'u32'));
 
-    function Vs16(v) { this.s16 = v; }
-    util.inherits(Vs16, Union);
-    lo.bindConstructorLayout(Vs16,
-                             Union.layout_.addVariant('h'.charCodeAt(0), lo.seq(lo.s16(), 2), 's16'));
+const v = MyUnion.decode(Buffer.from('7778563412', 'hex'));
+// v instanceof Vu32 → true
+// v.u32 → 305419896
 
-    function Vf32(v) { this.f32 = v; }
-    util.inherits(Vf32, Union);
-    lo.bindConstructorLayout(Vf32,
-                             Union.layout_.addVariant('f'.charCodeAt(0), lo.f32(), 'f32'));
+const b = Buffer.alloc(MyUnion.layout_.span);
+new Vu32(0x12345678).encode(b);
+```
 
-    let v = Union.decode(Buffer.from('7778563412', 'hex'));
-    assert(v instanceof Vu32);
-    assert(v instanceof Union);
-    assert.equal(v.u32, 0x12345678);
+### NUL-terminated C string
 
-    v = Union.decode(Buffer.from('a5a5a5a5a5', 'hex'));
-    assert(v instanceof Union);
-    assert.equal(v.t, 0xa5);
-    assert.deepEqual(v.u8, [0xa5, 0xa5, 0xa5, 0xa5]);
+```js
+const ds = lo.cstr();
+const b = Buffer.alloc(8);
 
-    const b = Buffer.alloc(Union.layout_.span);
-    v = new Vf32(23.625);
-    v.encode(b);
-    assert.equal(Buffer.from('660000bd41', 'hex').compare(b), 0);
+ds.encode('hi!', b);
+ds.decode(b); // → 'hi!'
+ds.getSpan(b); // → 4  (3 chars + NUL)
+```
 
-    b.fill(0xFF);
-    v = new Vn();
-    v.encode(b);
-    assert.equal(Buffer.from('6effffffff', 'hex').compare(b), 0);
+### Fixed-length blob at an offset
 
-Note that one variant (`'n'`) carries no data, leaving the remainder of
-the buffer unchanged when stored.
+```js
+const ds = lo.blob(4);
+const b = Buffer.from('0102030405060708', 'hex');
 
-See
-[Layout.makeDestinationObject()](http://pabigot.github.io/buffer-layout/module-Layout-Layout.html#makeDestinationObject)
-and
-[bindConstructorLayout](http://pabigot.github.io/buffer-layout/module-Layout.html#.bindConstructorLayout).
+ds.decode(b, 2);
+// → <03 04 05 06>
+```
 
-### Packed bit fields on a little-endian machine
+---
 
-The C definition:
+## Getting Started
 
-    struct ds {
-      unsigned int b00l03: 3;
-      unsigned int flg03: 1;
-      unsigned int b04l18: 24;
-      unsigned int b1Cl04: 4;
-    } st;
+### Build
 
-The buffer-layout way:
+```bash
+npm run build
+```
 
-    const ds = lo.bits(lo.u32());
-    const b = Buffer.alloc(4);
-    ds.addField(3, 'b00l03');
-    ds.addBoolean('flg03');
-    ds.addField(24, 'b04l18');
-    ds.addField(4, 'b1Cl04');
-    b.fill(0xff);
-    assert.equal(ds.encode({b00l03: 3, b04l18: 24, b1Cl04: 4}, b), 4);
-    assert.equal(Buffer.from('8b010040', 'hex').compare(b), 0);
-    assert.deepEqual(ds.decode(b),
-                     {b00l03: 3, flg03: true, b04l18: 24, b1Cl04: 4});
+Compiles TypeScript source from `src/` to `lib/` using `tsc`.
 
-See [BitStructure](http://pabigot.github.io/buffer-layout/module-Layout-BitStructure.html).
+### Test
 
-### 64-bit values as Numbers
+```bash
+npm test
+```
 
-The C definition:
+Runs the full test suite with Mocha (TDD interface). Tests live in `test/LayoutTest.js` and `test/examples.js`.
 
-    uint64_t v = 0x0102030405060708ULL;
+### Lint
 
-The buffer-layout way:
+```bash
+npm run eslint
+```
 
-    const ds = lo.nu64be();
-    const b = Buffer.from('0102030405060708', 'hex');
-    const v = 72623859790382856;
-    const nv = v - 6;
-    assert.equal(v, nv);
-    assert.equal(ds.decode(b), nv);
+### Docs
 
-Note that because the exact value is not less than 2^53 it cannot be
-represented as a JavaScript Number, and is instead approximated by a
-nearby representable integer that is equivalent within Numbers.
+```bash
+npm run docs
+```
 
-See [NearUInt64](http://pabigot.github.io/buffer-layout/module-Layout-NearUInt64.html).
+Generates API documentation with TypeDoc into `docs/`.
 
-### A NUL-terminated C string
+---
 
-The C definition:
+## API Reference
 
-    const char str[] = "hi!";
+Full API documentation is available at [pabigot.github.io/buffer-layout](http://pabigot.github.io/buffer-layout/).
 
-The buffer-layout way:
+Key classes:
+- [`Layout`](http://pabigot.github.io/buffer-layout/module-Layout-Layout.html) — abstract base
+- [`Structure`](http://pabigot.github.io/buffer-layout/module-Layout-Structure.html)
+- [`Sequence`](http://pabigot.github.io/buffer-layout/module-Layout-Sequence.html)
+- [`Union`](http://pabigot.github.io/buffer-layout/module-Layout-Union.html)
+- [`BitStructure`](http://pabigot.github.io/buffer-layout/module-Layout-BitStructure.html)
+- [`Blob`](http://pabigot.github.io/buffer-layout/module-Layout-Blob.html)
+- [`CString`](http://pabigot.github.io/buffer-layout/module-Layout-CString.html)
+- [`NearUInt64`](http://pabigot.github.io/buffer-layout/module-Layout-NearUInt64.html)
 
-    const ds = lo.cstr();
-    const b = Buffer.alloc(8);
-    assert.equal(ds.encode('hi!', b), 3 + 1);
-    const slen = ds.getSpan(b);
-    assert.equal(slen, 4);
-    assert.equal(Buffer.from('68692100', 'hex').compare(b.slice(0, slen)), 0);
-    assert.equal(ds.decode(b), 'hi!');
+---
 
-See [CString](http://pabigot.github.io/buffer-layout/module-Layout-CString.html).
+## License
 
-### A fixed-length block of data offset within a buffer
-
-The buffer-layout way:
-
-    const ds = lo.blob(4);
-    const b = Buffer.from('0102030405060708', 'hex');
-    assert.equal(Buffer.from('03040506', 'hex').compare(ds.decode(b, 2)), 0);
-
-See [Blob](http://pabigot.github.io/buffer-layout/module-Layout-Blob.html).
-
-### A variable-length array of pairs of C strings
-
-The buffer-layout way:
-
-    const pr = lo.seq(lo.cstr(), 2);
-    const n = lo.u8('n');
-    const vla = lo.seq(pr, lo.offset(n, -1), 'a');
-    const st = lo.struct([n, vla], 'st');
-    const b = Buffer.alloc(32);
-    const arr = [['k1', 'v1'], ['k2', 'v2'], ['k3', 'etc']];
-    b.fill(0);
-    assert.equal(st.encode({a: arr}, b),
-                 1 + (2 * ((2 + 1) + (2 + 1)) + (2 + 1) + (3 + 1)));
-    const span = st.getSpan(b);
-    assert.equal(span, 20);
-    assert.equal(Buffer.from('036b31007631006b32007632006b330065746300', 'hex')
-                 .compare(b.slice(0, span)), 0);
-    assert.deepEqual(st.decode(b), {n: 3, a: arr});
-
-See [OffsetLayout](http://pabigot.github.io/buffer-layout/module-Layout-OffsetLayout.html).
-
-### A C flexible array member with implicit length
-
-When data is obtained over a packetized interface the length of the
-packet can provide implicit limits on the last field.
-
-The C definition:
-
-    struct ds {
-      uint8_t prop;
-      uint16_t data[];
-    };
-
-The buffer-layout way:
-
-    const st = lo.struct([lo.u8('prop'),
-                        lo.seq(lo.u16(),
-                               lo.greedy(lo.u16().span),
-                               'data')],
-                       'ds');
-    const b = Buffer.from('21010002030405', 'hex');
-    assert.deepEqual(st.decode(b), {prop: 33, data: [0x0001, 0x0302, 0x0504]});
-    b.fill(0xFF);
-    assert.equal(st.encode({prop: 9, data: [5, 6]}, b), 1 + 2 * 2);
-    assert.equal(Buffer.from('0905000600FFFF', 'hex').compare(b), 0);
-
-### Tagged values, or variable-length unions
-
-Storing arbitrary data using a leading byte to identify the content then
-a value that takes up only as much room as is necessary.
-
-The example also shows how to extend the variant recognition API to
-support abitrary constant without consuming space for them in the
-encoded union.  This could be used to make something similar to
-[BSON](http://bsonspec.org/spec.html).
-
-Here's the code that defines the union, the variants, and the
-recognition of `true` and `false` values for `b` as distinct variants:
-
-    const un = lo.union(lo.u8('t'));
-    const u8 = un.addVariant('B'.charCodeAt(0), lo.u8(), 'u8');
-    const s16 = un.addVariant('h'.charCodeAt(0), lo.s16(), 's16');
-    const s48 = un.addVariant('Q'.charCodeAt(0), lo.s48(), 's48');
-    const cstr = un.addVariant('s'.charCodeAt(0), lo.cstr(), 'str');
-    const tr = un.addVariant('T'.charCodeAt(0), lo.const(true), 'b');
-    const fa = un.addVariant('F'.charCodeAt(0), lo.const(false), 'b');
-    const b = Buffer.alloc(1 + 6);
-    un.configGetSourceVariant(function(src) {
-      if (src.hasOwnProperty('b')) {
-        return src.b ? tr : fa;
-      }
-      return this.defaultGetSourceVariant(src);
-    });
-
-And here are examples of encoding, checking the encoded length, and
-decoding each of the alternatives:
-
-    b.fill(0xff);
-    assert.equal(un.encode({u8: 1}, b), 1 + 1);
-    assert.equal(un.getSpan(b), 2);
-    assert.equal(Buffer.from('4201ffffffffff', 'hex').compare(b), 0);
-    assert.equal(un.decode(b).u8, 1);
-
-    b.fill(0xff);
-    assert.equal(un.encode({s16: -32000}, b), 1 + 2);
-    assert.equal(un.getSpan(b), 3);
-    assert.equal(Buffer.from('680083ffffffff', 'hex').compare(b), 0);
-    assert.equal(un.decode(b).s16, -32000);
-
-    b.fill(0xff);
-    const v48 = Math.pow(2, 47) - 1;
-    assert.equal(un.encode({s48: v48}, b), 1 + 6);
-    assert.equal(un.getSpan(b), 7);
-    assert.equal(Buffer.from('51ffffffffff7f', 'hex').compare(b), 0);
-    assert.equal(un.decode(b).s48, v48);
-
-    b.fill(0xff);
-    assert.equal(un.encode({b: true}, b), 1);
-    assert.equal(un.getSpan(b), 1);
-    assert.equal(Buffer.from('54ffffffffffff', 'hex').compare(b), 0);
-    assert.strictEqual(un.decode(b).b, true);
-
-    b.fill(0xff);
-    assert.equal(un.encode({b: false}, b), 1);
-    assert.equal(un.getSpan(b), 1);
-    assert.equal(Buffer.from('46ffffffffffff', 'hex').compare(b), 0);
-    assert.strictEqual(un.decode(b).b, false);
-
-**NOTE** This code tickles a long-standing [bug in
-Buffer.writeInt{L,B}E](https://github.com/nodejs/node/pull/3994); if you
-are using Node prior to 4.2.4 or 5.2.0 you should update.
+MIT © Peter A. Bigot
